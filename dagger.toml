@@ -22,6 +22,9 @@ clients = [
 [sdks.dang.scopes.trivy]
 is-module = true
 
+[sdks.dang.scopes.k3s]
+is-module = true
+
 [sdks.dang.scopes.kwok]
 is-module = true
 clients = ["./archive"]

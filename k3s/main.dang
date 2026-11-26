@@ -1,0 +1,228 @@
+"""
+Runs ephemeral k3s clusters as Dagger services, rather than with
+Docker-in-Dagger. Images and manifests are baked into a cluster before it
+starts, so a cluster is fully described by its inputs.
+"""
+type K3s {
+  """
+  A container with the tools used to prepare a cluster.
+  """
+  let tools = container
+    .from("docker.io/library/alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "jq", "openssl"])
+
+  """
+  Creates a k3s cluster.
+  """
+  cluster(
+    image: String! = "docker.io/rancher/k3s:v1.36.6-k3s1",
+    """
+    Packaged components to not deploy, e.g. "traefik".
+    """
+    disable: [String!]! = ["traefik", "servicelb", "metrics-server"],
+    """
+    Extra arguments to `k3s server`.
+    """
+    args: [String!]! = [],
+  ): Cluster! {
+    # The cluster's CAs and an admin client certificate, issued up front so
+    # that a kubeconfig can be built without reading it back out of the
+    # running cluster. k3s uses CAs that are already on disk when it first
+    # starts and generates the rest.
+    let pki = tools
+      .withNewFile("/pki.sh", ```sh
+        set -eu
+        mkdir -p /pki/tls /pki/admin
+        cd /pki/tls
+        for ca in server-ca client-ca; do
+          openssl ecparam -name prime256v1 -genkey -noout -out "$ca.key"
+          openssl req -x509 -new -key "$ca.key" -subj "/CN=k3s-$ca" -days 3650 -out "$ca.crt"
+        done
+        cd /pki/admin
+        openssl ecparam -name prime256v1 -genkey -noout -out client.key
+        openssl req -new -key client.key -subj "/O=system:masters/CN=system:admin" -out /tmp/client.csr
+        echo "extendedKeyUsage=clientAuth" > /tmp/ext
+        openssl x509 -req -in /tmp/client.csr -CA /pki/tls/client-ca.crt -CAkey /pki/tls/client-ca.key -CAserial /tmp/ca.srl -CAcreateserial -days 3650 -extfile /tmp/ext -out client.crt
+      ```)
+      .withExec(["sh", "/pki.sh"])
+      .directory("/pki")
+
+    let serverArgs = [] :: [String!]!
+    disable.each { d => serverArgs += ["--disable", d] }
+    serverArgs += args
+
+    Cluster(
+      container
+        .from(image)
+        .withNewFile("/usr/local/bin/k3s-entrypoint", ```sh
+          #!/bin/sh
+          set -eu
+          # Nested cgroup v2: move this process out of the root cgroup so that
+          # controllers can be enabled for the cgroups that the kubelet makes,
+          # as kind's and k3d's entrypoints do.
+          if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+            mkdir -p /sys/fs/cgroup/init
+            xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :
+            sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+          fi
+          [ -e /dev/kmsg ] || ln -s /dev/console /dev/kmsg
+          mount --make-rshared / || :
+          exec k3s server "$@"
+        ```, permissions: 493)
+        .withDirectory("/var/lib/rancher/k3s/server/tls", pki.directory("tls")),
+      tools,
+      pki,
+      serverArgs,
+    )
+  }
+}
+
+"""
+A k3s cluster.
+"""
+type Cluster {
+  """
+  The k3s server, before it starts.
+  """
+  container: Container!
+  let tools: Container!
+  let pki: Directory!
+  let serverArgs: [String!]!
+
+  let imagesDir = "/var/lib/rancher/k3s/agent/images"
+  let manifestsDir = "/var/lib/rancher/k3s/server/manifests"
+
+  """
+  Loads the given container into the cluster's container runtime under the
+  given image reference, like `kind load`, so that Pods can run it without
+  pulling it. Short references are qualified as by Docker, e.g. "bulkhead:dev"
+  is loaded as "docker.io/library/bulkhead:dev". Pods using a :latest tag
+  must set imagePullPolicy to IfNotPresent or Never.
+  """
+  withContainer(container: Container!, ref: String!): Cluster! {
+    # k3s imports the tarballs in imagesDir when it starts. Dagger's tarballs
+    # are unnamed, so name them in their index for containerd.
+    let images = tools
+      .withFile("/in.tar", container.asTarball)
+      .withEnvVariable("REF", ref)
+      .withNewFile("/tag.sh", ```sh
+        set -eu
+        case "$REF" in
+          */*)
+            case "$(echo "$REF" | cut -d/ -f1)" in
+              *.*|*:*|localhost) ref="$REF" ;;
+              *) ref="docker.io/$REF" ;;
+            esac
+            ;;
+          *) ref="docker.io/library/$REF" ;;
+        esac
+        case "$(basename "$ref")" in
+          *:*|*@*) ;;
+          *) ref="$ref:latest" ;;
+        esac
+
+        mkdir /oci /out
+        tar -xf /in.tar -C /oci
+        jq --arg ref "$ref" '.manifests |= map(.annotations += {"io.containerd.image.name": $ref, "org.opencontainers.image.ref.name": ($ref | sub(".*:"; ""))})' /oci/index.json > /tmp/index.json
+        mv /tmp/index.json /oci/index.json
+        if [ -f /oci/manifest.json ]; then
+          jq --arg ref "$ref" 'map(.RepoTags = [$ref])' /oci/manifest.json > /tmp/manifest.json
+          mv /tmp/manifest.json /oci/manifest.json
+        fi
+        tar -cf "/out/$(echo "$ref" | tr '/:@' '___').tar" -C /oci .
+      ```)
+      .withExec(["sh", "/tag.sh"])
+      .directory("/out")
+    self.container = self.container.withDirectory(imagesDir, images)
+    self
+  }
+
+  """
+  Applies a manifest when the cluster starts, using k3s's auto-deploying
+  manifests. The file's name must be unique among the cluster's manifests.
+  """
+  withManifest(file: File!): Cluster! {
+    container = container.withFile(`${manifestsDir}/${file.name}`, file)
+    self
+  }
+
+  """
+  Applies a directory of manifests when the cluster starts.
+  """
+  withManifests(source: Directory!): Cluster! {
+    container = container.withDirectory(manifestsDir, source)
+    self
+  }
+
+  """
+  Applies a kustomization when the cluster starts.
+  """
+  withKustomization(source: Directory!): Cluster! {
+    let rendered = container
+      .withMountedDirectory("/tmp/kustomize", source)
+      .withExec(["kubectl", "kustomize", "/tmp/kustomize"], redirectStdout: "/tmp/kustomization.yaml")
+      .file("/tmp/kustomization.yaml")
+    withManifest(rendered)
+  }
+
+  """
+  Runs the cluster, serving kube-apiserver on port 6443 with a certificate for
+  the given alias.
+  """
+  service(alias: String! = "k3s"): Service! {
+    container
+      .withExposedPort(6443, description: "kube-apiserver")
+      # containerd's overlayfs snapshotter can't use the container's own
+      # overlay filesystem.
+      .withMountedTemp("/var/lib/rancher/k3s/agent/containerd")
+      .withMountedTemp("/var/lib/kubelet")
+      .withMountedTemp("/var/log")
+      .asService(
+        args: ["k3s-entrypoint", "--tls-san", alias] + serverArgs,
+        insecureRootCapabilities: true,
+      )
+  }
+
+  """
+  Binds the cluster to the given container as a service under the given alias
+  and points $KUBECONFIG at it. kube-apiserver can still be starting when the
+  container runs, so clients should wait for /readyz.
+  """
+  bind(container: Container!, alias: String! = "k3s"): Container! {
+    container
+      .withServiceBinding(alias, service(alias: alias))
+      .withEnvVariable("KUBECONFIG", "$HOME/.kube/config", expand: true)
+      .withFile("$KUBECONFIG", kubeConfig(alias: alias), expand: true)
+  }
+
+  let base64(path: String!): String! {
+    tools.withMountedDirectory("/pki", pki).withExec(["base64", "-w0", path]).stdout
+  }
+
+  """
+  Returns a kubeconfig for reaching the cluster as an admin when it is bound as
+  a service under the given alias.
+  """
+  kubeConfig(alias: String! = "k3s"): File! {
+    file(name: "config", contents: ```yaml
+      apiVersion: v1
+      kind: Config
+      clusters:
+        - name: ${alias}
+          cluster:
+            server: https://${alias}:6443
+            certificate-authority-data: ${base64("/pki/tls/server-ca.crt")}
+      users:
+        - name: ${alias}
+          user:
+            client-certificate-data: ${base64("/pki/admin/client.crt")}
+            client-key-data: ${base64("/pki/admin/client.key")}
+      contexts:
+        - name: ${alias}
+          context:
+            cluster: ${alias}
+            user: ${alias}
+      current-context: ${alias}
+    ```)
+  }
+}

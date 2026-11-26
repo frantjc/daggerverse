@@ -37,6 +37,19 @@ type Go {
   """
   let include: [String!]!
 
+  """
+  Build tags for every command that compiles or analyzes the module.
+  """
+  let tags: [String!]!
+
+  """
+  The -tags flag for the given extra tags plus the module's, if any.
+  """
+  let tagsFlags(extra: [String!]! = []): [String!]! {
+    let all = (self.tags + extra).uniq
+    if (all.isEmpty) [] else ["-tags", all.join(",")]
+  }
+
   let mountPath = "/src"
 
   let workdir: String! {
@@ -149,6 +162,11 @@ type Go {
     """
     path: String! = ".",
     container: Container,
+    """
+    Build tags for every command that compiles or analyzes the module, e.g.
+    ["integration"] to also test files behind `//go:build integration`.
+    """
+    tags: [String!]! = [],
   ) {
     let goMod = ws.directory(path).file("go.mod").contents
     let modulePath = (goMod.match(`(?m)^module\s+(\S+)`).captures[0] ?? "").trim("\"`")
@@ -160,6 +178,7 @@ type Go {
 
     self.ws = ws
     self.include = include
+    self.tags = tags
     self.path = path
     self.from = container
     self.moduleName = base(modulePath)
@@ -224,7 +243,7 @@ type Go {
         workdir: path,
         pkg: pkg,
         output: name,
-        flags: ["-trimpath", "-ldflags=" + ldflags],
+        flags: ["-trimpath", "-ldflags=" + ldflags] + tagsFlags,
       )
       .file(name)
   }
@@ -236,15 +255,16 @@ type Go {
     pkg: String! = "./...",
     race: Boolean! = false,
     cgo: Boolean! = false,
+    """
+    Build tags in addition to the module's.
+    """
     tags: [String!]! = [],
   ): Void @check {
     let args = ["otelgotest"]
     if (race) {
       args += ["-race"]
     }
-    if (!tags.isEmpty) {
-      args += ["-tags", tags.join(",")]
-    }
+    args += tagsFlags(extra: tags)
     args += [pkg]
 
     let cgoEnabled = cgo or race
@@ -284,7 +304,7 @@ type Go {
   """
   vet(pkg: String! = "./..."): Void @check {
     withSource
-      .withExec(["go", "vet", pkg])
+      .withExec(["go", "vet"] + tagsFlags + [pkg])
       .sync
 
     null
@@ -295,7 +315,7 @@ type Go {
   """
   staticcheck(pkg: String! = "./...", version: String! = "latest"): Void @check {
     withTool(withSource, "honnef.co/go/tools/cmd/staticcheck", version)
-      .withExec(["staticcheck", pkg])
+      .withExec(["staticcheck"] + tagsFlags + [pkg])
       .sync
 
     null

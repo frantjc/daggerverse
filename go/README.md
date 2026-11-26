@@ -16,3 +16,10 @@ dagger api call -m github.com/frantjc/daggerverse/go build --goos linux --goarch
 [modules.go.settings]
 include = ["buf.yaml", "buf.gen.yaml", "buf.lock", "api/proto/**"]
 ```
+
+To build, test and analyze files behind build tags, e.g. `//go:build integration`, set the `tags` setting. `test` also takes tags of its own, in addition to these:
+
+```toml
+[modules.go.settings]
+tags = ["integration"]
+```

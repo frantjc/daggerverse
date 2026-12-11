@@ -185,7 +185,10 @@ type Godot {
     windowsCodesignIdentity: File,
     windowsCodesignPassword: Secret,
   ): Export! {
-    let ctr = container.withWorkdir("/src").withMountedDirectory(".", src)
+    # Left to the export, the import would be redone by every other export of the same project;
+    # as a step of its own it is cached once for all of them.
+    let imported = if (src.exists(".godot/imported")) { src } else { importAssets(src) }
+    let ctr = container.withWorkdir("/src").withMountedDirectory(".", imported)
 
     let embedPck = embedsPck(ctr.file("export_presets.cfg").contents, preset)
 
@@ -232,6 +235,27 @@ type Godot {
     # The .pck is named after the binary, without its extension.
     let pck = path.replaceMatches(`\.[^./]*$`, "") + ".pck"
     Export(binary: exported.file(path), pck: exported.file(pck))
+  }
+
+  """
+  Imports the project's assets into its .godot/, as the editor does when it
+  opens the project. An export of a project that is already imported does not
+  import it again, so importing once and changing the result, e.g. stamping a
+  version into project.godot, keeps the import cached across those changes.
+  Exports import a project that is not imported themselves.
+  """
+  importAssets(
+    """
+    The Godot project.
+    """
+    src: Directory!,
+  ): Directory! {
+    let dir = "/src"
+    container
+      .withMountedDirectory(dir, src)
+      .withWorkdir(dir)
+      .withExec(["godot", "--headless", "--import"])
+      .directory(dir)
   }
 
   """

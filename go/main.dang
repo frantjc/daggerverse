@@ -22,9 +22,12 @@ type Go {
   let moduleName: String!
 
   """
-  The Go version series the module's toolchain image is for, e.g. "1.26".
+  The Go version the module's toolchain image is for, as gomod picks it for
+  the module's go directive: the newest patch of the directive's series, or,
+  when the directive asks for a newer patch than gomod's pinned image has,
+  that exact patch, e.g. "1.27" or "1.27.4".
   """
-  let series: String!
+  let version: String!
 
   """
   The toolchain container, if one was given.
@@ -90,7 +93,7 @@ type Go {
     if (from != null) {
       return gomod.withGoCaches(from.withoutEntrypoint)
     }
-    gomod.goContainer(series, cgo: cgo)
+    gomod.goContainer(version, cgo: cgo)
   }
 
   """
@@ -182,10 +185,12 @@ type Go {
     self.path = path
     self.from = container
     self.moduleName = base(modulePath)
-    # A go directive is a minimum, so use the newest patch of its minor
-    # series: fewer distinct images to pull and cache, and a go.mod bumped to
-    # a patch with no image yet still works.
-    self.series = goVersion.match(`^\d+\.\d+`).string ?? goVersion
+    # A go directive is a minimum, so gomod uses its pinned image or the
+    # newest patch of the directive's series, which means fewer distinct
+    # images to pull and cache, unless the directive asks for a newer patch
+    # than the pinned image has: images set GOTOOLCHAIN=local, so an older Go
+    # would refuse the module.
+    self.version = gomod.toolchainVersion(goVersion)
 
     self.container = toolchain(false)
       .withWorkdir(workdir)
@@ -232,10 +237,10 @@ type Go {
     # package's compile is cached as a result of its own: an edit recompiles
     # only the packages it reaches, and results, unlike cache volumes, are
     # shared between engines through a remote cache.
-    gobuild(toolImage: gomod.goImage(gomod.scannerVersion))
+    gobuild(toolImage: gomod.toolImage, gohdr: gomod.gohdr, vcsImage: gomod.vcsImage)
       .binary(
         base: ctr.withWorkdir(workdir),
-        image: if (from == null) gomod.goImage(series) else "",
+        image: if (from == null) gomod.goImage(version) else "",
         from: from,
         source: source,
         headers: gomod.scan(ws).sync.file("_headers_.gohdr"),

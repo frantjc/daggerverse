@@ -1,0 +1,17 @@
+name = "dogger"
+engineVersion = "v1.0.0-beta.32"
+
+[runtime]
+source = "dang"
+
+[[dependencies]]
+name = "go"
+source = "../go"
+
+[[dependencies]]
+name = "mise"
+source = "../mise"
+
+[[dependencies]]
+name = "wolfi"
+source = "https://github.com/dagger/wolfi@fdec349f9aad840f2853bc2e6534f2555788da04"

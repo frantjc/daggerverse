@@ -1,0 +1,150 @@
+"""
+Builds, tests and serves dogger, which serves the Docker Engine API and does
+what it is asked with Dagger: images are Dagger containers, containers are
+Dagger services and volumes are cache volumes. For using it, see the docker
+module.
+"""
+type Dogger {
+  """
+  dogger's Go module, to build and unit test with. It is this module's own
+  source, as a workspace of its own, so that it is found wherever dogger is
+  called from.
+  """
+  let golang: Go! {
+    Dagger.go(currentModule.source.asWorkspace)
+  }
+
+  """
+  A container with the given tools from this module's mise.toml installed,
+  and its source, which holds dogger's end-to-end suite, at the working
+  directory.
+  """
+  let tooling(tools: [String!]!): Container! {
+    Dagger.mise(currentModule.source.asWorkspace).container(tools: tools)
+  }
+
+  """
+  The dogger binary.
+  """
+  binary: File! {
+    golang.build(pkg: "./cmd/dogger")
+  }
+
+  """
+  A wolfi container with dogger installed at /usr/local/bin/dogger.
+  """
+  container: Container! {
+    wolfi.container.withFile("/usr/local/bin/dogger", binary)
+  }
+
+  """
+  The dogger service, serving the Docker Engine API on the given port, and on
+  /var/run/docker.sock inside its own container. It logs debug messages,
+  including every request.
+  """
+  service(
+    """
+    The port to serve the Docker Engine API on.
+    """
+    port: Int! = 2375,
+  ): Service! {
+    let args = ["dogger", "serve", "--addr", `tcp://0.0.0.0:${port}`, "--addr", "unix:///var/run/docker.sock"]
+    container
+      .withExposedPort(port, description: "Docker Engine API")
+      .asService(args: args)
+  }
+
+  """
+  Binds dogger to the given container as a service under the given alias and
+  points $DOCKER_HOST at it, so that Docker clients in the container use it.
+  """
+  bind(
+    container: Container!,
+    alias: String! = "dogger",
+    """
+    The port to serve the Docker Engine API on.
+    """
+    port: Int! = 2375,
+  ): Container! {
+    container
+      .withServiceBinding(alias, service(port: port))
+      .withEnvVariable("DOCKER_HOST", `tcp://${alias}:${port}`)
+  }
+
+  """
+  dogger's unit tests pass.
+  """
+  test: Void @check {
+    let failure = golang.test.error
+    if (failure != null) {
+      raise failure.message
+    }
+    null
+  }
+
+  """
+  dogger's Go end-to-end suite, in e2e/, passes when run in a container that
+  dogger is bound to. The suite drives dogger with the Docker Engine API's Go client
+  and, optionally, the docker CLI and kind, which find it by $DOCKER_HOST.
+  """
+  e2e(
+    """
+    Only run the tests that match this regular expression, as `go test -run`
+    takes it.
+    """
+    run: String! = "",
+    """
+    Run the tests that use the docker CLI (the docker build tag), installing
+    it.
+    """
+    docker: Boolean! = true,
+    """
+    Run the test that kind can create a cluster with dogger (the kind build
+    tag), installing kind and the docker CLI, which kind uses.
+    """
+    kind: Boolean! = true,
+  ): Void @check {
+    let tags = "e2e"
+    let tools = ["go"]
+    if (docker or kind) {
+      tools += ["docker-cli"]
+    }
+    if (docker) {
+      tags += ",docker"
+    }
+    if (kind) {
+      tags += ",kind"
+      tools += ["kind"]
+    }
+    let args = ["go", "test", "-tags", tags, "-count", "1", "-v", "-timeout", "20m"]
+    if (run != "") {
+      args += ["-run", run]
+    }
+    args += ["./e2e/..."]
+    let ctr = tooling(tools)
+      .withMountedCache("/root/go/pkg/mod", cacheVolume("dogger-gomod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("dogger-gobuild"))
+      .withEnvVariable("CGO_ENABLED", "0")
+    bind(ctr).withExec(args).sync
+    null
+  }
+
+  """
+  A container to play with dogger in, with the docker CLI, kind and kubectl
+  installed and dogger bound to it, e.g.:
+
+    dagger call -m ./dogger playground terminal
+
+  It sets KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER=native for kind, which
+  needs it on dogger. Then:
+
+    kind create cluster
+    kind export kubeconfig --internal
+    kubectl get nodes
+  """
+  playground: Container! {
+    bind(tooling(["docker-cli", "kind", "kubectl"]))
+      .withEnvVariable("KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER", "native")
+      .withDefaultTerminalCmd(["bash"])
+  }
+}

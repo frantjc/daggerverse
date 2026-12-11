@@ -38,8 +38,8 @@ clients = [
 [sdks.dang.scopes.go]
 is-module = true
 clients = [
-  "dagger.io/go/gobuild@b0476af0f42568416ff2b876807a1748e666626e",
-  "dagger.io/go/gomod@b0476af0f42568416ff2b876807a1748e666626e",
+  "dagger.io/go/gobuild@13a84214d3128db5601052b12a2c6ebb19eac335",
+  "dagger.io/go/gomod@13a84214d3128db5601052b12a2c6ebb19eac335",
 ]
 
 [sdks.dang.scopes.homebrew]
@@ -56,3 +56,11 @@ clients = ["./arch", "./archive", "dagger.io/linux/wolfi@fdec349f9aad840f2853bc2
 
 [sdks.dang.scopes.steamworks]
 is-module = true
+
+[sdks.dang.scopes.dogger]
+is-module = true
+clients = ["./go", "./mise", "dagger.io/linux/wolfi@fdec349f9aad840f2853bc2e6534f2555788da04"]
+
+[sdks.dang.scopes.docker]
+is-module = true
+clients = ["./dogger"]

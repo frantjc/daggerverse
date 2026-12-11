@@ -1,0 +1,36 @@
+"""
+Runs Docker clients, e.g. the docker CLI, Testcontainers or kind, against
+Dagger instead of a Docker daemon: a Docker Engine API whose images are Dagger
+containers, whose containers are Dagger services and whose volumes are cache
+volumes.
+"""
+type Docker {
+  """
+  A service serving the Docker Engine API on the given port, and on
+  /var/run/docker.sock inside its own container.
+  """
+  service(
+    """
+    The port to serve the Docker Engine API on.
+    """
+    port: Int! = 2375,
+  ): Service! {
+    dogger.service(port: port)
+  }
+
+  """
+  Binds the Docker Engine API to the given container as a service under the
+  given alias and points $DOCKER_HOST at it, so that Docker clients in the
+  container use it.
+  """
+  bind(
+    container: Container!,
+    alias: String! = "docker",
+    """
+    The port to serve the Docker Engine API on.
+    """
+    port: Int! = 2375,
+  ): Container! {
+    dogger.bind(container, alias: alias, port: port)
+  }
+}

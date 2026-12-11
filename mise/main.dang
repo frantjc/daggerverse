@@ -3,7 +3,7 @@ Installs and activates tools managed by mise.
 """
 type Mise {
   """
-  The relevant parts of mise.toml, normalized to JSON by parseConfig.
+  The contents of mise.toml.
   """
   let config: String!
   let src: Directory!
@@ -20,36 +20,63 @@ type Mise {
   let knownRegistry = ["ansible-core": "pipx", "azure-cli": "pipx", "go": "core", "node": "core", "opentofu": "aqua", "pnpm": "aqua"]
 
   """
-  Normalizes the parts of a mise.toml that matter here into JSON of a fixed
-  shape. Dang's TOML decoding can't materialize maps, nor values that are
-  either a string or a table, both of which mise.toml is full of, so yq does
-  it instead.
+  The value if it's a string, else null.
   """
-  # TODO: replace wolfi + yq with TOML.decode (https://danglang.org/json-yaml)
-  # once the engine's Dang has vito/dang@16e19856, which makes Decoded a
-  # nameable type: decode into Map[Decoded!]! and cast each value with
-  # `(v! :: String!) rescue ...`. Engine v1.0.0-beta.27/27 pin Dang at
-  # 00dc3801 (v2.3.1-0.20261103042248) and lack it; dagger/dagger main has it
-  # since c44662db08 (bump to fcb2429) and b7a30f6f0e (bump to v2.4.1).
-  let parseConfig(contents: String!): String! {
-    let expr = ```
-      {
-        "minVersion": ((.min_version | select(tag == "!!str")) // (.min_version | select(tag == "!!map") | .hard) // ""),
-        "tools": ((.tools // {}) | to_entries | map({"name": .key, "depends": ([(.value | select(tag == "!!map") | .depends) // []] | flatten | map(select(tag == "!!str")))})),
-        "toolAlias": ((.tool_alias // {}) | to_entries | map(select(.value | tag == "!!str") | {"name": .key, "value": .value})),
-        "envSource": ([.env._.source // []] | flatten | map(select(tag == "!!str"))),
-        "envPath": ([.env._.path // []] | flatten | map(select(tag == "!!str")))
-      }
-    ```
-    wolfi
-      .container(packages: ["yq"])
-      .withNewFile("/mise.toml", contents)
-      .withExec(["yq", "-p", "toml", "-o", "json", "-I", "0", expr, "/mise.toml"])
-      .stdout
+  let asString(v: Decoded): String {
+    case (v) {
+      s: String! => s
+      else => null
+    }
   }
 
+  """
+  The strings in the value, which may be a string or a list.
+  """
+  let asStrings(v: Decoded): [String!]! {
+    case (v) {
+      s: String! => [s]
+      xs: [Decoded!]! => xs.flatMap { x => if (asString(x) != null) { [asString(x)!] } else { [] } }
+      else => []
+    }
+  }
+
+  """
+  The value if it's a table, else an empty one.
+  """
+  let asTable(v: Decoded): Map[Decoded!]! {
+    case (v) {
+      m: Map[Decoded!]! => m
+      else => [:]
+    }
+  }
+
+  """
+  The parts of mise.toml that matter here. Many of its values may be either a
+  string or a table, so it's decoded a level at a time.
+  """
   let parsedConfig: {{minVersion: String!, tools: [{{name: String!, depends: [String!]!}}!]!, toolAlias: [{{name: String!, value: String!}}!]!, envSource: [String!]!, envPath: [String!]!}}! {
-    JSON.decode(config)
+    let doc = TOML.decode(config) :: Map[Decoded!]!
+
+    let minVersion = case (doc["min_version"]) {
+      s: String! => s
+      t: Map[Decoded!]! => asString(t["hard"]) ?? ""
+      else => ""
+    }
+
+    let tools = asTable(doc["tools"])
+    let toolAlias = asTable(doc["tool_alias"])
+    let envMeta = asTable(asTable(doc["env"])["_"])
+
+    {{
+      minVersion: minVersion,
+      tools: tools.keys.map { name => {{name: name, depends: asStrings(asTable(tools[name])["depends"])}} },
+      toolAlias: toolAlias.keys.flatMap { name =>
+        let value = asString(toolAlias[name])
+        if (value != null) { [{{name: name, value: value!}}] } else { [] }
+      },
+      envSource: asStrings(envMeta["source"]),
+      envPath: asStrings(envMeta["path"]),
+    }}
   }
 
   """
@@ -75,7 +102,7 @@ type Mise {
     """
     version: String! = "2026.5.15",
   ) {
-    self.config = parseConfig(ws.directory(path).file("mise.toml").contents)
+    self.config = ws.directory(path).file("mise.toml").contents
     self.defaultVersion = version
     self.src = ws.directory(path, exclude: exclude, gitignore: gitignore)
     self

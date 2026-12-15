@@ -23,3 +23,9 @@ To build, test and analyze files behind build tags, e.g. `//go:build integration
 [modules.go.settings]
 tags = ["integration"]
 ```
+
+`test` also takes `--run`, `--count` and `--timeout`, as `go test` takes `-run`, `-count` and `-timeout`. Pass `--count 1` when tests depend on something `go test` can't see change, such as a service, so that it doesn't report a cached result:
+
+```sh
+dagger call -m github.com/frantjc/daggerverse/go test --run 'TestIntegration' --count 1 --timeout 20m
+```

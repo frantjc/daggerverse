@@ -264,12 +264,35 @@ type Go {
     Build tags in addition to the module's.
     """
     tags: [String!]! = [],
+    """
+    Only run the tests that match this regular expression, as `go test -run`
+    takes it.
+    """
+    run: String! = "",
+    """
+    Run each test this many times, as `go test -count` does.
+    """
+    count: Int,
+    """
+    Fail if the tests run longer than this, as `go test -timeout` takes it,
+    e.g. "20m".
+    """
+    timeout: String! = "",
   ): Void @check {
     let args = ["otelgotest"]
     if (race) {
       args += ["-race"]
     }
     args += tagsFlags(extra: tags)
+    if (run != "") {
+      args += ["-run", run]
+    }
+    if (count != null) {
+      args += [`-count=${count}`]
+    }
+    if (timeout != "") {
+      args += ["-timeout", timeout]
+    }
     args += [pkg]
 
     let cgoEnabled = cgo or race

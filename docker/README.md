@@ -41,5 +41,5 @@ wget -qO- "http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPA
 
 ```sh
 kind create cluster --wait 3m
-kubectl run hello --image=alpine --rm -i --restart=Never -- 'sleep 1; echo hello'
+kubectl run hello --image=alpine --rm -i --restart=Never -- sh -c 'sleep 1; echo hello'
 ```

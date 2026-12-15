@@ -133,7 +133,7 @@ func (d *Daemon) info(w http.ResponseWriter, _ *http.Request) error {
 		DefaultRuntime:     "runc",
 		Swarm:              swarm.Info{LocalNodeState: swarm.LocalNodeStateInactive},
 		SecurityOptions:    []string{},
-		Warnings:           []string{},
+		Warnings:           []string{doggerWarning},
 	}
 	writeJSON(w, http.StatusOK, info)
 	return nil

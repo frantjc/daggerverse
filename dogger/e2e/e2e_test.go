@@ -1,10 +1,9 @@
-//go:build e2e
-
 package e2e
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -69,7 +68,9 @@ func TestCommandNotFound(t *testing.T) {
 	ctx := testContext(t)
 	res, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Image: alpine, Config: &container.Config{Cmd: []string{"no-such-command"}}})
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = cli.ContainerRemove(ctx, res.ID, client.ContainerRemoveOptions{Force: true}) })
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.WithoutCancel(t.Context()), res.ID, client.ContainerRemoveOptions{Force: true})
+	})
 	_, err = cli.ContainerStart(ctx, res.ID, client.ContainerStartOptions{})
 	require.Error(t, err, "started a container whose command doesn't exist")
 	require.Equal(t, 127, inspect(t, res.ID).State.ExitCode)
@@ -269,7 +270,9 @@ func TestVolumes(t *testing.T) {
 	name := unique("e2e-vol")
 	_, err := cli.VolumeCreate(ctx, client.VolumeCreateOptions{Name: name})
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true}) })
+	t.Cleanup(func() {
+		_, _ = cli.VolumeRemove(context.WithoutCancel(t.Context()), name, client.VolumeRemoveOptions{Force: true})
+	})
 
 	mounts := []mount.Mount{{Type: mount.TypeVolume, Source: name, Target: "/data"}}
 	code, _, stderr := runToExit(t, client.ContainerCreateOptions{
@@ -293,7 +296,9 @@ func TestNetworking(t *testing.T) {
 	net1 := unique("e2e-net")
 	created, err := cli.NetworkCreate(ctx, net1, client.NetworkCreateOptions{})
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = cli.NetworkRemove(ctx, created.ID, client.NetworkRemoveOptions{}) })
+	t.Cleanup(func() {
+		_, _ = cli.NetworkRemove(context.WithoutCancel(t.Context()), created.ID, client.NetworkRemoveOptions{})
+	})
 
 	web := unique("web")
 	port := network.MustParsePort("80/tcp")
@@ -335,6 +340,34 @@ func TestNetworking(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return strings.Contains(string(b), "nginx")
 	}), "couldn't reach the published port at %s", addr)
+
+	// It's labeled, as Docker Desktop labels it, with the address that it can
+	// be reached at, the container's own, which the client can reach though
+	// it may not resolve the container's name.
+	inspected := inspect(t, id)
+	label := inspected.Config.Labels["desktop.docker.io/ports/80/tcp"]
+	var ip string
+	for _, ep := range inspected.NetworkSettings.Networks {
+		if ep.IPAddress.IsValid() {
+			ip = ep.IPAddress.String()
+		}
+	}
+	require.NotEmpty(t, ip, "no IP address: %v", inspected.NetworkSettings.Networks)
+	require.Equal(t, net.JoinHostPort(ip, "80"), label)
+	res, err := http.Get("http://" + label)
+	require.NoError(t, err, "reach the published port at its label's address")
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	require.Contains(t, string(b), "nginx")
+
+	// The label isn't the container's own.
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	require.NoError(t, err)
+	for _, c := range containers.Items {
+		if c.ID == id {
+			require.NotContains(t, c.Labels, "desktop.docker.io/ports/80/tcp")
+		}
+	}
 }
 
 func TestBuild(t *testing.T) {
@@ -359,7 +392,9 @@ func TestBuild(t *testing.T) {
 			require.Nil(t, m.Error, "build failed")
 		}
 	}
-	t.Cleanup(func() { _, _ = cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{Force: true}) })
+	t.Cleanup(func() {
+		_, _ = cli.ImageRemove(context.WithoutCancel(t.Context()), tag, client.ImageRemoveOptions{Force: true})
+	})
 
 	_, stdout, _ := runToExit(t, client.ContainerCreateOptions{Image: tag})
 	require.Equal(t, "built\n", stdout)
@@ -371,7 +406,9 @@ func TestImageTagSaveLoad(t *testing.T) {
 	tag := "dogger-e2e/alpine:" + unique("save")
 	_, err := cli.ImageTag(ctx, client.ImageTagOptions{Source: alpine, Target: tag})
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{Force: true}) })
+	t.Cleanup(func() {
+		_, _ = cli.ImageRemove(context.WithoutCancel(t.Context()), tag, client.ImageRemoveOptions{Force: true})
+	})
 
 	saved, err := cli.ImageSave(ctx, []string{tag})
 	require.NoError(t, err)
@@ -410,11 +447,9 @@ func TestList(t *testing.T) {
 // half-doing it.
 func TestUnsupported(t *testing.T) {
 	t.Parallel()
-	long := strings.Repeat("l", 24)
-
+	long := unique(strings.Repeat("l", 30))
 	for what, opts := range map[string]client.ContainerCreateOptions{
 		// A container's name is its hostname, to which Dagger adds its domain.
-		"long name":   {Name: long, Image: alpine},
 		"hostname":    {Image: alpine, Config: &container.Config{Hostname: "custom"}},
 		"other name":  {Name: unique("named"), Image: alpine, Config: &container.Config{Hostname: "custom"}},
 		"domain name": {Image: alpine, Config: &container.Config{Domainname: "example.com"}},
@@ -424,7 +459,10 @@ func TestUnsupported(t *testing.T) {
 			network.MustParsePort("53/udp"): {{}},
 		}}},
 		"host network": {Image: alpine, HostConfig: &container.HostConfig{NetworkMode: network.NetworkHost}},
-		"memory limit": {Image: alpine, HostConfig: &container.HostConfig{Resources: container.Resources{Memory: 64 << 20}}},
+		// Only a privileged container's own hostname can be other than its
+		// service's.
+		"long hostname": {Name: long, Image: alpine, Config: &container.Config{Hostname: long}},
+		"memory limit":  {Image: alpine, HostConfig: &container.HostConfig{Resources: container.Resources{Memory: 64 << 20}}},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -436,13 +474,120 @@ func TestUnsupported(t *testing.T) {
 			require.Error(t, err, "created a container with a %s", what)
 		})
 	}
+}
 
-	t.Run("rename to long name", func(t *testing.T) {
-		t.Parallel()
-		id := create(t, client.ContainerCreateOptions{Name: strings.Repeat("s", 23)})
-		_, err := cli.ContainerRename(testContext(t), id, client.ContainerRenameOptions{NewName: long})
-		require.Error(t, err, "renamed a container to %s", long)
+// TestPrivilegedLongHostname checks that a privileged container may have the
+// whole of a name too long to be its service's hostname as its own hostname,
+// as kind's nodes ask, however it's looked at.
+func TestPrivilegedLongHostname(t *testing.T) {
+	t.Parallel()
+	ctx := testContext(t)
+	name := unique("privileged-" + strings.Repeat("p", 20))
+	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:       name,
+		Image:      alpine,
+		Config:     &container.Config{Hostname: name, Cmd: []string{"sh", "-c", `echo "$(hostname) $(cat /etc/hostname) $HOSTNAME"`}},
+		HostConfig: &container.HostConfig{Privileged: true},
 	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.WithoutCancel(t.Context()), created.ID, client.ContainerRemoveOptions{Force: true})
+	})
+	require.Equal(t, name, inspect(t, created.ID).Config.Hostname)
+	require.True(t, func() bool {
+		for _, w := range created.Warnings {
+			if strings.Contains(w, "shortened") && strings.Contains(w, name) {
+				return true
+			}
+		}
+		return false
+	}(), "create warnings %q don't say that the service's hostname was shortened", created.Warnings)
+
+	start(t, created.ID)
+	require.Zero(t, wait(t, created.ID))
+	stdout, stderr := logs(t, created.ID)
+	require.Equal(t, name+" "+name+" "+name+"\n", stdout, "stderr: %s", stderr)
+}
+
+// TestWarnings checks that dogger says what it is wherever Docker gives
+// warnings.
+func TestWarnings(t *testing.T) {
+	t.Parallel()
+	ctx := testContext(t)
+	const dogger = "You are using Dogger"
+	hasDogger := func(warnings []string) bool {
+		for _, w := range warnings {
+			if strings.HasPrefix(w, dogger) {
+				return true
+			}
+		}
+		return false
+	}
+
+	info, err := cli.Info(ctx, client.InfoOptions{})
+	require.NoError(t, err)
+	require.True(t, hasDogger(info.Info.Warnings), "info warnings %q", info.Info.Warnings)
+
+	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Image: alpine})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.WithoutCancel(t.Context()), created.ID, client.ContainerRemoveOptions{Force: true})
+	})
+	require.True(t, hasDogger(created.Warnings), "create warnings %q", created.Warnings)
+
+	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{})
+	require.NoError(t, err)
+	require.True(t, hasDogger(volumes.Warnings), "volume list warnings %q", volumes.Warnings)
+
+	nw, err := cli.NetworkCreate(ctx, unique("e2e-warn"), client.NetworkCreateOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cli.NetworkRemove(context.WithoutCancel(t.Context()), nw.ID, client.NetworkRemoveOptions{})
+	})
+	require.True(t, hasDogger(nw.Warning), "network create warnings %q", nw.Warning)
+}
+
+// TestLongName checks that a container may have a name too long to be its
+// hostname, as Ryuk's are, and that its hostname is then a shortened one,
+// which dogger warns of.
+func TestLongName(t *testing.T) {
+	t.Parallel()
+	ctx := testContext(t)
+	name := unique("reaper_" + strings.Repeat("l", 40))
+	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:   name,
+		Image:  alpine,
+		Config: &container.Config{Cmd: []string{"hostname"}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.WithoutCancel(t.Context()), created.ID, client.ContainerRemoveOptions{Force: true})
+	})
+
+	hostname := inspect(t, created.ID).Config.Hostname
+	require.LessOrEqual(t, len(hostname), 23, "hostname %q", hostname)
+	require.True(t, strings.HasPrefix(hostname, "reaper-lll"), "hostname %q", hostname)
+	require.True(t, func() bool {
+		for _, w := range created.Warnings {
+			if strings.Contains(w, "shortened") && strings.Contains(w, hostname) {
+				return true
+			}
+		}
+		return false
+	}(), "create warnings %q don't say that the hostname was shortened", created.Warnings)
+
+	start(t, created.ID)
+	require.Zero(t, wait(t, created.ID))
+	stdout, _ := logs(t, created.ID)
+	require.True(t, strings.HasPrefix(stdout, hostname), "hostname %q, want %s", stdout, hostname)
+
+	// Renaming to a long name shortens it too.
+	renamed := unique("renamed_" + strings.Repeat("r", 40))
+	_, err = cli.ContainerRename(ctx, created.ID, client.ContainerRenameOptions{NewName: renamed})
+	require.NoError(t, err)
+	hostname = inspect(t, created.ID).Config.Hostname
+	require.LessOrEqual(t, len(hostname), 23, "hostname %q", hostname)
+	require.True(t, strings.HasPrefix(hostname, "renamed-rrr"), "hostname %q", hostname)
 }
 
 // TestHostnameIsName checks that a container may be given its own name as its

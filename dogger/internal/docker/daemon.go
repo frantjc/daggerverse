@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -423,27 +424,54 @@ var (
 // enough to be its hostname.
 func newName() string {
 	for {
-		if name := nameAdjectives[randIndex(len(nameAdjectives))] + "_" + nameNouns[randIndex(len(nameNouns))]; len(name) <= maxNameLen {
+		if name := nameAdjectives[randIndex(len(nameAdjectives))] + "_" + nameNouns[randIndex(len(nameNouns))]; len(name) <= maxHostnameLen {
 			return name
 		}
 	}
 }
 
-// maxNameLen is the longest container name that dogger supports. A container
-// is reachable by its name because the name is its Dagger service's hostname,
-// to which Dagger appends a domain of its own of up to 41 characters, e.g.
-// ".jg4a3hqbhpi18.tcnmc0fgmbm3u.dagger.local", and Linux allows hostnames of
-// up to 64.
-const maxNameLen = 64 - 41
+// maxHostnameLen is the longest hostname that dogger gives a container. A
+// container is reachable by its name because the name is its Dagger service's
+// hostname, to which Dagger appends a domain of its own of up to 41
+// characters, e.g. ".jg4a3hqbhpi18.tcnmc0fgmbm3u.dagger.local", and Linux
+// allows hostnames of up to 64. Longer names are shortened.
+const maxHostnameLen = 64 - 41
 
-var validHostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+// shortenedHashLen is how many hex digits of a hash of a long name end its
+// shortened hostname, keeping long names with a common prefix apart.
+const shortenedHashLen = 6
 
-// hostnameFor returns a DNS label for the given name, or "" if there isn't a
+var (
+	validHostname  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	validNameChars = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+)
+
+// dnsLabel returns a DNS label for the given name, or "" if there isn't a
 // sensible one.
-func hostnameFor(name string) string {
+func dnsLabel(name string) string {
 	h := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 	if validHostname.MatchString(h) {
 		return h
 	}
 	return ""
 }
+
+// hostnameFor returns the hostname of a container with the given name, or ""
+// if there isn't a sensible one. It is the name as a DNS label, shortened if
+// it is longer than maxHostnameLen, as Ryuk's names of "reaper_" and a 64
+// character session ID are, to a prefix of it and a hash of the whole name.
+func hostnameFor(name string) string {
+	h := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+	if !validNameChars.MatchString(h) {
+		return ""
+	}
+	if len(h) <= maxHostnameLen {
+		return h
+	}
+	sum := sha256.Sum256([]byte(name))
+	prefix := strings.TrimRight(h[:maxHostnameLen-shortenedHashLen-1], "-")
+	return prefix + "-" + hex.EncodeToString(sum[:])[:shortenedHashLen]
+}
+
+// doggerWarning is returned with every response that can carry warnings.
+const doggerWarning = "You are using Dogger, an experimental compatibility layer that implements the Docker Engine API on Dagger. It does not support everything that Docker does."

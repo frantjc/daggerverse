@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/sys/signal"
+	"golang.org/x/sys/unix"
 )
 
 // maxLogSize is how much of the container's output the shim keeps.
@@ -95,6 +96,13 @@ func (s *Server) Run(ctx context.Context) error {
 		s.log.Warn("couldn't make /etc's container files writable", "err", err)
 	}
 	if s.cfg.Privileged {
+		// Dagger sets the container's hostname to its service's, which is
+		// shortened if the container's name is too long to be one.
+		if h := s.cfg.Hostname; h != "" {
+			if err := unix.Sethostname([]byte(h)); err != nil {
+				s.log.Warn("couldn't set the container's hostname", "hostname", h, "err", err)
+			}
+		}
 		cgroup, err := containerCgroup()
 		if err != nil {
 			s.log.Warn("couldn't give the container a cgroup of its own", "err", err)

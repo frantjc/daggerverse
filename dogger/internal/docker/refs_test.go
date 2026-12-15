@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,4 +52,25 @@ func TestHostnameFor(t *testing.T) {
 	} {
 		require.Equal(t, want, hostnameFor(in), "hostnameFor(%q)", in)
 	}
+}
+
+func TestHostnameForLongName(t *testing.T) {
+	short := strings.Repeat("s", maxHostnameLen)
+	require.Equal(t, short, hostnameFor(short), "a name that fits isn't shortened")
+
+	reaper := "reaper_1e1a1f615df4bf2b433102a8550539a9c168e5790ed1c91832bb6081f7fef783"
+	other := "reaper_1e1a1f615df4bf2b433102a8550539a9c168e5790ed1c91832bb6081f7fef784"
+	h := hostnameFor(reaper)
+	require.Len(t, h, maxHostnameLen)
+	require.True(t, strings.HasPrefix(h, "reaper-1e1a1f615"), "hostname %q", h)
+	require.Equal(t, h, dnsLabel(h), "hostname %q isn't a DNS label", h)
+	require.Equal(t, h, hostnameFor(reaper), "hostname isn't stable")
+	require.NotEqual(t, h, hostnameFor(other), "names with a common prefix share a hostname")
+
+	// A prefix ending in a hyphen loses it.
+	h = hostnameFor(strings.Repeat("a", 15) + "-" + strings.Repeat("b", 30))
+	require.True(t, strings.HasPrefix(h, strings.Repeat("a", 15)+"-") && !strings.Contains(h, "--"), "hostname %q", h)
+	// Names too long to be a DNS label are shortened rather than refused.
+	require.NotEmpty(t, hostnameFor(strings.Repeat("l", 100)))
+	require.Empty(t, hostnameFor(strings.Repeat("l", 30)+".app"), "a long name with a dot has a hostname")
 }

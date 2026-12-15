@@ -202,7 +202,7 @@ func (d *Daemon) networkCreate(w http.ResponseWriter, r *http.Request) error {
 	d.mu.Unlock()
 
 	d.event("network", "create", n.ID, map[string]string{"name": n.Name, "type": n.Driver})
-	writeJSON(w, http.StatusCreated, network.CreateResponse{ID: n.ID})
+	writeJSON(w, http.StatusCreated, network.CreateResponse{ID: n.ID, Warning: doggerWarning})
 	return nil
 }
 

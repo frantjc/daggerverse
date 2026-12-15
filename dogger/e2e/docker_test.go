@@ -1,4 +1,4 @@
-//go:build e2e && (docker || kind)
+//go:build docker || kind
 
 package e2e
 
@@ -13,7 +13,7 @@ import (
 )
 
 // These helpers drive dogger with the docker CLI, which must be on $PATH, as
-// the dogger module's e2e function puts it for the docker and kind tags.
+// the dogger module's test function puts it for the docker and kind tags.
 
 // docker runs the docker CLI with the given stdin and arguments and returns
 // its exit code, stdout and stderr.

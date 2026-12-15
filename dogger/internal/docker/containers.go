@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -115,9 +117,6 @@ func checkContainerName(name string) error {
 	if !validContainerName.MatchString(name) {
 		return errBadRequest("Invalid container name (%s), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed", name)
 	}
-	if len(name) > maxNameLen {
-		return errBadRequest("Invalid container name (%s): dogger supports names of up to %d characters, as a container's name is its hostname", name, maxNameLen)
-	}
 	if hostnameFor(name) == "" {
 		return errBadRequest("Invalid container name (%s): dogger only supports names that can be hostnames, i.e. without dots and starting and ending with a letter or digit, as a container's name is its hostname", name)
 	}
@@ -227,7 +226,11 @@ func (d *Daemon) containerCreate(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A container's hostname is its name, as that is what its Dagger service
 	// is named, so that is the only hostname that it can be given.
-	if h := req.Config.Hostname; h != "" && (name == "" || h != hostnameFor(name)) {
+	// A privileged container, though, may be given the whole of a name that is
+	// too long for its service's hostname, as kind gives its nodes, as the shim
+	// can set its own hostname apart from its service's.
+	privileged := req.HostConfig != nil && req.HostConfig.Privileged
+	if h := req.Config.Hostname; h != "" && (name == "" || (h != hostnameFor(name) && !(privileged && h == dnsLabel(name)))) {
 		return errBadRequest("dogger does not support setting a container's hostname (%s) to anything but its name: Dagger names the host of the service that runs it after the container", h)
 	}
 	if req.Config.Domainname != "" {
@@ -328,8 +331,22 @@ func (d *Daemon) containerCreate(w http.ResponseWriter, r *http.Request) error {
 	}
 	c.name = name
 	// A container's hostname is its name, as that is what Dagger names its
-	// service's host after.
+	// service's host after, shortened if it's too long to be one.
+	// A privileged container that asked for the whole of its name as its
+	// hostname has it, though its service's is shortened.
+	full := req.Config.Hostname != "" && req.Config.Hostname == dnsLabel(name)
 	cfg.Hostname = hostnameFor(name)
+	if full {
+		cfg.Hostname = dnsLabel(name)
+	}
+	warnings := []string{doggerWarning}
+	if len(name) > maxHostnameLen {
+		if full {
+			warnings = append(warnings, fmt.Sprintf("dogger shortened the hostname of container %q's Dagger service, by which other containers reach it, to %q: Dagger appends a domain of up to %d characters to it, and Linux allows hostnames of up to 64. Its own hostname is %q", name, hostnameFor(name), 64-maxHostnameLen, cfg.Hostname))
+		} else {
+			warnings = append(warnings, fmt.Sprintf("dogger shortened the hostname of container %q to %q: Dagger appends a domain of up to %d characters to it, and Linux allows hostnames of up to 64", name, cfg.Hostname, 64-maxHostnameLen))
+		}
+	}
 
 	endpoints := map[string]*network.EndpointSettings{}
 	for k, v := range endpointsConfig {
@@ -355,7 +372,7 @@ func (d *Daemon) containerCreate(w http.ResponseWriter, r *http.Request) error {
 	d.containers[c.ID] = c
 	d.event("container", "create", c.ID, map[string]string{"name": name, "image": cfg.Image})
 
-	writeJSON(w, http.StatusCreated, container.CreateResponse{ID: c.ID, Warnings: []string{}})
+	writeJSON(w, http.StatusCreated, container.CreateResponse{ID: c.ID, Warnings: warnings})
 	return nil
 }
 
@@ -443,6 +460,7 @@ func (d *Daemon) inspectContainer(c *Container) *container.InspectResponse {
 
 	platform := "linux"
 	return &container.InspectResponse{
+		Config:          desktopPortLabels(c.Config, c.ports, c.ip, c.status == statusRunning),
 		ID:              c.ID,
 		Created:         formatTime(c.Created),
 		Path:            c.Path,
@@ -457,9 +475,37 @@ func (d *Daemon) inspectContainer(c *Container) *container.InspectResponse {
 		HostConfig:      c.HostConfig,
 		GraphDriver:     &storage.DriverData{Name: "dagger", Data: map[string]string{}},
 		Mounts:          d.mountPoints(c),
-		Config:          c.Config,
 		NetworkSettings: ns,
 	}
+}
+
+// desktopPortLabels returns cfg with, for each of a running container's
+// published ports, the label that Docker Desktop gives it to say where the
+// port can be reached, "desktop.docker.io/ports/<port>/<proto>": its address.
+// A client in another Dagger session than dogger's can't resolve the
+// container's name, but it can reach its IP. kind, which reads the label for
+// the address of the API server to write in a kubeconfig, then writes the
+// node's IP, which the API server's certificate is valid for, rather than
+// 127.0.0.1, where the client can't reach the port. cfg isn't changed.
+func desktopPortLabels(cfg *container.Config, ports network.PortMap, ip string, running bool) *container.Config {
+	if cfg == nil || !running || len(ports) == 0 {
+		return cfg
+	}
+	if _, err := netip.ParseAddr(ip); err != nil {
+		return cfg
+	}
+	out := *cfg
+	out.Labels = maps.Clone(cfg.Labels)
+	if out.Labels == nil {
+		out.Labels = map[string]string{}
+	}
+	for p := range ports {
+		key := fmt.Sprintf("desktop.docker.io/ports/%d/%s", p.Num(), p.Proto())
+		if _, ok := out.Labels[key]; !ok {
+			out.Labels[key] = net.JoinHostPort(ip, strconv.Itoa(int(p.Num())))
+		}
+	}
+	return &out
 }
 
 func (d *Daemon) containerInspect(w http.ResponseWriter, r *http.Request) error {

@@ -6,7 +6,7 @@ A Dagger module for running Docker clients (the `docker` CLI, Testcontainers, `k
 - containers are Dagger services;
 - named volumes are Dagger cache volumes.
 
-It's served by [Dogger](../dogger), which has how it works and how to develop it.
+It's served by [Dogger](../dogger). See its README for its limitations, how it works and how to develop it.
 
 ## use
 
@@ -23,29 +23,23 @@ docker run -d -p 8080:8080 docker.io/nginxinc/nginx-unprivileged:1.29-alpine
 wget -qO- http://docker:8080
 ```
 
-"Why `docker`?" - See [limitations](#limitations).
+Ports published with `-p`/`-P` are reachable at the alias that `bind` binds the service under, `docker` by default.
+
+A container is also reachable at its own IP address, which `docker inspect` gives, on its own ports, whether or not they're published:
+
+```sh
+wget -qO- "http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker ps -lq)"):8080"
+```
 
 ### kind
 
-[kind](https://kind.sigs.k8s.io) works, with a few settings:
+[kind](https://kind.sigs.k8s.io) works with some caveats:
+
+- `KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER` must be `native` - the `bind` function sets this on your behalf.
+
+- The kubeconfig that `kind create cluster` writes points at the node's IP address rather than `127.0.0.1`. Dogger labels each published port with the address that it can be reached at, as Docker Desktop does (`desktop.docker.io/ports/<port>/tcp`), and kind prefers that label, so `kubectl` reaches the API server directly, wherever `bind` is called from:
 
 ```sh
-export KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER=native
-kind create cluster
-kind export kubeconfig --internal
-kubectl get nodes
+kind create cluster --wait 3m
+kubectl run hello --image=alpine --rm -i --restart=Never -- 'sleep 1; echo hello'
 ```
-
-- containerd's default snapshotter can't use this module's volumes, so set `KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER=native`;
-- the kubeconfig that `kind create cluster` writes has the address that the API server's port is published on, which `kubectl` can't reach, so `kind export kubeconfig --internal` points it at the cluster's node instead;
-- cluster names can be at most 9 characters, as a node's name, e.g. `kind-control-plane`, is limited like any container's (see below).
-
-## limitations
-
-- Ports published with `-p`/`-P` are published on the service, not the client, so with the default alias, `-p 8080:80` is reachable at `docker:8080`. A port published on `127.0.0.1` is on the service's loopback, not the client's.
-- Bind mounts of the caller's files aren't supported: a bind mount's source is a path in the service's own container, not the client's. The service does listen on `/var/run/docker.sock` in its own container, though, so containers that bind-mount the socket for special cases, e.g. Testcontainers' Ryuk, can talk to it. Bind mounts are snapshots, so writes to them aren't seen outside of the container. Use named volumes to share files between containers.
-- Each container is reachable from others by its name, as on a Docker network, but network aliases and `--link`s only resolve to containers that were already running when the container that uses them started.
-- Only the classic builder's API is served (clients are told BuildKit isn't supported). `docker buildx` and `docker build` with `DOCKER_BUILDKIT=1` don't work. `docker build` output is Dagger's progress rather than the build's.
-- A container's name is its hostname, to which Dagger adds a domain of its own. So names must be able to be hostnames (no dots, and starting and ending with a letter or digit; `_` becomes `-` and capitals become lowercase) of up to 23 characters, where Docker's needn't be. A container's hostname can only be its name (`--hostname` equal to `--name`), and its domain name (`--domainname`) can't be set.
-- What can't be done is refused rather than ignored. Creating a container with `--network host`, `none` or `container:…`, `--add-host`, a published UDP port or resource limits (`--memory`, `--cpus`, `--pids-limit` and the like) fails, and `docker pause`, `docker commit`, `docker diff`, `docker update` and `docker system df` aren't implemented.
-- Containers that bind the same service in one Dagger session share it, as they would a Docker daemon.

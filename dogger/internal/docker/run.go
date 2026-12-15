@@ -202,7 +202,7 @@ func (d *Daemon) withBindings(ctr *core.Container, c *Container) *core.Container
 		o.mu.Lock()
 		svc, running, hostname := o.svc, o.status == statusRunning, o.hostname
 		o.mu.Unlock()
-		if svc == nil || !running || bound[alias] || alias == hostname || hostnameFor(alias) != alias {
+		if svc == nil || !running || bound[alias] || alias == hostname || dnsLabel(alias) != alias {
 			return
 		}
 		bound[alias] = true
@@ -275,10 +275,16 @@ func (d *Daemon) runService(ctx context.Context, c *Container) error {
 	c.mu.Lock()
 	archives := append([]shim.Archive(nil), c.archives...)
 	name := c.name
+	// The container's own hostname, which is its service's unless it is
+	// privileged and asked for the whole of a name too long for that.
+	ownHostname := c.Config.Hostname
 	c.mu.Unlock()
+	if ownHostname == "" {
+		ownHostname = hostnameFor(name)
+	}
 
 	env := append([]string(nil), c.Config.Env...)
-	env = mergeEnv(env, []string{"HOSTNAME=" + hostnameFor(name)})
+	env = mergeEnv(env, []string{"HOSTNAME=" + ownHostname})
 
 	cfg := shim.Config{
 		ID:          c.ID,
@@ -291,7 +297,7 @@ func (d *Daemon) runService(ctx context.Context, c *Container) error {
 		OpenStdin:   c.Config.OpenStdin,
 		StdinOnce:   c.Config.StdinOnce,
 		StopSignal:  c.Config.StopSignal,
-		Hostname:    hostnameFor(name),
+		Hostname:    ownHostname,
 		Privileged:  c.HostConfig.Privileged,
 		ConsoleSize: consoleSize(c.HostConfig.ConsoleSize),
 		Listen:      fmt.Sprintf(":%d", d.opts.ShimPort),

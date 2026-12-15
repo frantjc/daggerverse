@@ -1,15 +1,18 @@
-//go:build e2e
-
 // Package e2e tests dogger end to end, as a Docker client sees it, through
-// the Docker Engine API at $DOCKER_HOST. Run it in a container that dogger is
-// bound to, e.g. with the dogger module's e2e function:
+// the Docker Engine API at $DOCKER_HOST. Run it in a Dagger container that
+// dogger is bound to, e.g. with the dogger module's test function:
 //
-//	dagger call -m ./dogger e2e
+//	dagger call -m ./dogger test
 //
-// The e2e build tag builds the tests that use the Docker Engine API's Go
-// client. The docker tag adds those that use the docker CLI, which must be on
+// Unless $DOCKER_HOST is set and dogger answers there, the suite skips
+// itself, so that go test ./... passes without dogger, and the suite doesn't run
+// against Docker, where the tests of what is particular to dogger would fail.
+//
+// The tests that use the Docker Engine API's Go client are always built. The
+// docker build tag adds those that use the docker CLI, which must be on
 // $PATH, and the kind tag adds the test that kind, which must be on $PATH
-// too, along with the docker CLI, can create a cluster.
+// too, along with the docker CLI, can create a cluster. The testcontainers
+// tag adds those that use testcontainers-go.
 package e2e
 
 import (
@@ -36,13 +39,26 @@ const alpine = "docker.io/library/alpine:3.22"
 var cli *client.Client
 
 func TestMain(m *testing.M) {
+	os.Exit(runSuite(m))
+}
+
+// runSuite runs the tests against dogger at $DOCKER_HOST, or skips them, and
+// returns their exit code.
+func runSuite(m *testing.M) int {
+	if os.Getenv("DOCKER_HOST") == "" {
+		fmt.Println("skipping dogger's end-to-end suite: $DOCKER_HOST is not set")
+		return 0
+	}
+
+	// TestMain has no test, so no t.Context().
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	var err error
-	cli, err = client.New(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err = client.New(client.FromEnv)
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, "create Docker client:", err)
+		return 1
 	}
 
 	// dogger may still be starting.
@@ -52,18 +68,30 @@ func TestMain(m *testing.M) {
 		}
 		select {
 		case <-ctx.Done():
-			panic("dogger never answered: " + err.Error())
+			fmt.Fprintln(os.Stderr, "dogger never answered:", err)
+			return 1
 		case <-time.After(time.Second):
 		}
 	}
 
-	if err := pull(ctx, alpine); err != nil {
-		panic(err)
+	info, err := cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "get Docker info:", err)
+		return 1
+	}
+	if name := info.Info.OperatingSystem; name != "dogger" {
+		fmt.Printf("skipping dogger's end-to-end suite: $DOCKER_HOST is %s, not dogger\n", name)
+		_ = cli.Close()
+		return 0
 	}
 
-	code := m.Run()
-	_ = cli.Close()
-	os.Exit(code)
+	if err := pull(ctx, alpine); err != nil {
+		fmt.Fprintln(os.Stderr, "pull", alpine+":", err)
+		return 1
+	}
+
+	defer cli.Close()
+	return m.Run()
 }
 
 // testContext returns a context that ends with the test or after a generous
@@ -97,7 +125,7 @@ func create(t *testing.T, opts client.ContainerCreateOptions) string {
 	res, err := cli.ContainerCreate(ctx, opts)
 	require.NoError(t, err, "create container")
 	t.Cleanup(func() {
-		_, _ = cli.ContainerRemove(context.Background(), res.ID, client.ContainerRemoveOptions{Force: true})
+		_, _ = cli.ContainerRemove(context.WithoutCancel(t.Context()), res.ID, client.ContainerRemoveOptions{Force: true})
 	})
 	return res.ID
 }

@@ -70,7 +70,7 @@ func (d *Daemon) volumeList(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	d.mu.Lock()
-	res := volume.ListResponse{Volumes: []volume.Volume{}, Warnings: []string{}}
+	res := volume.ListResponse{Volumes: []volume.Volume{}, Warnings: []string{doggerWarning}}
 	for _, v := range d.volumes {
 		if names := f.Get("name"); len(names) > 0 && !containsFunc(names, func(n string) bool { return n == v.Name }) {
 			continue

@@ -77,4 +77,4 @@ Besides its API, the shim gives containers runtime behavior that clients rely on
 
 - Does Dagger want a long-lived, mutable "container" concept at all? Design problem 2 is the crux. If the answer is no, restart and `docker cp` into a stopped container may have to stay in dogger.
 - Can nested clients use session attachables? That decides design problem 1.
-- Should the hostname-length issue be handled by the engine instead of dogger's 23-character cap on names, for example with shorter domains or a hostname that doesn't include the domain? See `maxNameLen` in `internal/docker/daemon.go`.
+- Should the hostname-length issue be handled by the engine instead of dogger shortening names longer than 23 characters to make hostnames, for example with shorter domains or a hostname that doesn't include the domain? See `hostnameFor` in `internal/docker/daemon.go`.

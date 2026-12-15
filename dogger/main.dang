@@ -141,7 +141,6 @@ type Dogger {
   """
   playground: Container! {
     bind(tooling(["docker-cli", "kind", "kubectl"], packages: ["curl"]))
-      .withEnvVariable("KIND_EXPERIMENTAL_CONTAINERD_SNAPSHOTTER", "native")
       .withDefaultTerminalCmd(["bash"])
   }
 }

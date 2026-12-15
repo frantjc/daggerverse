@@ -146,6 +146,10 @@ type Mise {
     Install only these tools. Defaults to all of them.
     """
     tools: [String!]! = [],
+    """
+    Wolfi packages to install alongside those that the tools need, e.g. curl.
+    """
+    packages: [String!]! = [],
   ): Container! {
     let cfg = parsedConfig
     let selected(name: String!): Boolean! { tools.isEmpty or tools.contains(name) }
@@ -169,28 +173,28 @@ type Mise {
       }
     }
 
-    let packages = ["git", "bash"]
+    let pkgs = ["git", "bash"] + packages
     if (usesBackendsWithoutDepends(["pipx", "pypi"], "uv")) {
-      packages += ["uv"]
+      pkgs += ["uv"]
     }
     if (usesBackendsWithoutDepends(["go"], "go")) {
-      packages += ["go-1.27"]
+      pkgs += ["go-1.27"]
     }
     if (usesBackendsWithoutDepends(["npm"], "node")) {
-      packages += ["npm"]
+      pkgs += ["npm"]
     }
     if (usesTool("opentofu")) {
-      packages += ["curl"]
+      pkgs += ["curl"]
     }
     if (usesTool("go")) {
-      packages += ["gcc"]
+      pkgs += ["gcc"]
     }
     if (usesTool("node") or usesTool("pnpm")) {
-      packages += ["libatomic", "libstdc++"]
+      pkgs += ["libatomic", "libstdc++"]
     }
 
     let ctr = wolfi
-      .container(packages: packages.uniq)
+      .container(packages: pkgs.uniq)
       .withEnvVariable("HOME", "/root")
       .withEnvVariable("PATH", "$HOME/.local/bin:$PATH", expand: true)
       .withFile("$HOME/.local/bin/mise", mise, expand: true)

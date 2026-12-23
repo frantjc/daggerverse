@@ -38,8 +38,8 @@ clients = [
 [sdks.dang.scopes.go]
 is-module = true
 clients = [
-  "dagger.io/go/gobuild@13a84214d3128db5601052b12a2c6ebb19eac335",
-  "dagger.io/go/gomod@13a84214d3128db5601052b12a2c6ebb19eac335",
+  "dagger.io/go/gobuild@164221aa9154b7162eba3dd840622967ae5b5b14",
+  "dagger.io/go/gomod@164221aa9154b7162eba3dd840622967ae5b5b14",
 ]
 
 [sdks.dang.scopes.homebrew]

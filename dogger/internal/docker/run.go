@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -340,12 +341,16 @@ func (d *Daemon) runService(ctx context.Context, c *Container) error {
 	if svc, err = svc.Start(ctx); err != nil {
 		return fmt.Errorf("start service for container: %w", withExecOutput(err))
 	}
-	endpoint, err := svc.Endpoint(ctx, core.ServiceEndpointOpts{Port: d.opts.ShimPort})
+	svcHostname, err := svc.Hostname(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("get container's service hostname: %w", err)
+	}
+	shimPort, err := svc.EndpointByPort(d.opts.ShimPort).TCPPort(ctx)
+	if err != nil {
+		return fmt.Errorf("get container's shim port: %w", err)
 	}
 
-	client := &shim.Client{Addr: endpoint, HTTP: d.shimClient}
+	client := &shim.Client{Addr: net.JoinHostPort(svcHostname, strconv.Itoa(shimPort)), HTTP: d.shimClient}
 	state, err := client.State(ctx)
 	if err != nil {
 		return fmt.Errorf("reach container's shim: %w", err)
@@ -367,9 +372,7 @@ func (d *Daemon) runService(ctx context.Context, c *Container) error {
 func (d *Daemon) publishPorts(c *Container) error {
 	c.mu.Lock()
 	bindings := network.PortMap{}
-	for p, b := range c.HostConfig.PortBindings {
-		bindings[p] = b
-	}
+	maps.Copy(bindings, c.HostConfig.PortBindings)
 	if c.HostConfig.PublishAllPorts {
 		for p := range c.Config.ExposedPorts {
 			if _, ok := bindings[p]; !ok {

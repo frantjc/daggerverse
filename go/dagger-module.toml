@@ -1,13 +1,13 @@
 name = "go"
-engineVersion = "v1.0.0-beta.32"
+engineVersion = "v1.0.0"
 
 [runtime]
 source = "dang"
 
 [[dependencies]]
 name = "gobuild"
-source = "https://github.com/dagger/go/gobuild@13a84214d3128db5601052b12a2c6ebb19eac335"
+source = "https://github.com/dagger/go/gobuild@164221aa9154b7162eba3dd840622967ae5b5b14"
 
 [[dependencies]]
 name = "gomod"
-source = "https://github.com/dagger/go/gomod@13a84214d3128db5601052b12a2c6ebb19eac335"
+source = "https://github.com/dagger/go/gomod@164221aa9154b7162eba3dd840622967ae5b5b14"

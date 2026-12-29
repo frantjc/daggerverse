@@ -223,7 +223,8 @@ type Mise {
 
     # Install with only what mise reads mounted, so that installs stay cached
     # across unrelated changes to the source.
-    let include = ["mise.toml", "mise.*.toml", "mise.lock", "mise.*.lock"]
+    # .mise/locks/ holds the sidecar lockfiles that mise.lock points npm tools to.
+    let include = ["mise.toml", "mise.*.toml", "mise.lock", "mise.*.lock", ".mise/locks/"]
     if (!noEnv) {
       include += cfg.envSource + cfg.envPath
     }

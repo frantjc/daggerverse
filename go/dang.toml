@@ -1,0 +1,14 @@
+dang = "2.5"
+
+[imports]
+
+[imports.Dagger]
+dagger = "v1.0.0"
+
+[imports.Dagger.modules]
+
+[imports.Dagger.modules.gobuild]
+source = "https://github.com/dagger/go/gobuild@164221aa9154b7162eba3dd840622967ae5b5b14"
+
+[imports.Dagger.modules.gomod]
+source = "https://github.com/dagger/go/gomod@164221aa9154b7162eba3dd840622967ae5b5b14"

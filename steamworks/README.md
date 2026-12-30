@@ -8,7 +8,7 @@ Call functions on `steamcmd`. Without `--password` it logs in as `anonymous`, wh
 
 Accounts protected by Steam Guard can authenticate with any of the following (as in [game-ci/steam-deploy](https://github.com/game-ci/steam-deploy)):
 
-- `--shared-secret`: the base64 `shared_secret` of the account's Steam Guard mobile authenticator. A fresh code (TOTP) is generated each time `steamcmd` is constructed.
+- `--shared-secret`: the base64 `shared_secret` of the account's Steam Guard mobile authenticator. A fresh code (TOTP) is generated inside each `steamcmd` exec, right before it logs in, so neither the secret nor the code leaves the container.
 - `--steam-guard-code`: a code you generated yourself. Takes precedence over `--shared-secret`.
 - `--config-vdf`: the contents of the `config.vdf` (e.g. `file://config.vdf`) of a session previously authorized by logging in with `steamcmd` locally, so that no code is needed at all. Still requires `--password`.
 

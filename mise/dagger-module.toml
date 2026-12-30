@@ -1,17 +1,1 @@
 name = "mise"
-engineVersion = "v1.0.0"
-
-[runtime]
-source = "dang"
-
-[[dependencies]]
-name = "arch"
-source = "../arch"
-
-[[dependencies]]
-name = "archive"
-source = "../archive"
-
-[[dependencies]]
-name = "wolfi"
-source = "https://github.com/dagger/wolfi@fdec349f9aad840f2853bc2e6534f2555788da04"

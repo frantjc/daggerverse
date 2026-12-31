@@ -1,9 +1,9 @@
 [tools]
 ansible-core = { version = "2", depends = ["uv"] }
 azure-cli = { version = "2", uvx_args = "--prerelease=allow", depends = "uv" }
-go = "1.26"
-node = "24"
-uv = "0.10.9"
+go = "1.27"
+node = "26"
+uv = "0.13"
 
 [env]
 _.path = ["./node_modules/.bin", "./bin"]
